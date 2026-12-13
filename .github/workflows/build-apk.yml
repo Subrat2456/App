@@ -1,0 +1,58 @@
+name: Build SA File Manager APK
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out private repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Verify and unpack the supplied source ZIP
+        run: |
+          sha256sum -c <<'CHECKSUM'
+          4fdc5667e4c77a7edbc86907b0940cc7bb1cf9eb14f931f1a068824ecf740de0  SA-File-Manager-Build-Source.zip
+          CHECKSUM
+          unzip -q SA-File-Manager-Build-Source.zip -d source
+          test -f source/SA-File-Manager/settings.gradle.kts
+
+      - name: Set up JDK 17 and Android SDK 36
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:?JDK 17 not installed on this runner}"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;35.0.0"
+          fi
+
+      - name: Compile app and run JVM unit tests
+        working-directory: source/SA-File-Manager
+        run: bash ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Verify the debug APK and record SHA-256
+        run: |
+          mkdir -p dist
+          cp source/SA-File-Manager/app/build/outputs/apk/debug/app-debug.apk dist/SA-File-Manager-Debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/SA-File-Manager-Debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging dist/SA-File-Manager-Debug.apk > "$RUNNER_TEMP/apk-metadata.txt"
+          grep -F "package: name='com.subrat.safilemanager'" "$RUNNER_TEMP/apk-metadata.txt"
+          grep -Fx "sdkVersion:'29'" "$RUNNER_TEMP/apk-metadata.txt"
+          grep -F 'launchable-activity:' "$RUNNER_TEMP/apk-metadata.txt"
+          (cd dist && sha256sum SA-File-Manager-Debug.apk > SHA256SUMS.txt)
+
+      - name: Upload installable debug APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SA-File-Manager-Debug
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
